@@ -22,6 +22,74 @@
 /* ───────────────────────────────────────────────────────── */
 
 (function () {
+
+  /* ── First-touch attribution (RidgeSEO, Dec 2026) ───────
+     Remembers where a visitor FIRST came from (and the latest
+     campaign/search touch) so every lead carries it to Follow Up
+     Boss. Stores only marketing parameters and page addresses —
+     never names, emails or phone numbers. Kept 90 days.       */
+  var ATT_KEY = "ias_att_v1";
+  var ATT_TTL = 90 * 24 * 60 * 60 * 1000;
+  var ATT_KEYS = ["utm_source","utm_medium","utm_campaign","utm_term","utm_content","gclid","gbraid","wbraid","fbclid","msclkid"];
+
+  function readAtt() {
+    try {
+      var a = JSON.parse(localStorage.getItem(ATT_KEY) || "null");
+      if (a && a.first && a.first.ts && (Date.now() - a.first.ts) < ATT_TTL) return a;
+    } catch (e) {}
+    return null;
+  }
+
+  function channelOf(t) {
+    if (!t) return "direct";
+    if (t.gclid || t.gbraid || t.wbraid || t.msclkid) return "paid_search";
+    var m = (t.utm_medium || "").toLowerCase();
+    if (/(^|_)(cpc|ppc|paid|paidsocial|paid_social|display)($|_)/.test(m)) return "paid";
+    if (m === "email") return "email";
+    if (t.utm_source) return "campaign";
+    var r = (t.referrer || "").toLowerCase();
+    if (/chatgpt\.com|openai\.com|perplexity\.ai|gemini\.google|copilot\.microsoft|claude\.ai/.test(r)) return "ai_search";
+    if (/google\.|bing\.com|duckduckgo\.com|search\.yahoo|yahoo\.com|ecosia\.org|search\.brave/.test(r)) return "organic_search";
+    if (t.fbclid || /facebook\.|instagram\.|linkedin\.|youtube\.|tiktok\.|\/\/t\.co|x\.com/.test(r)) return "social";
+    if (r) return "referral";
+    return "direct";
+  }
+
+  (function captureAtt() {
+    try {
+      var q = new URLSearchParams(location.search);
+      var touch = { ts: Date.now(), landing_page: location.origin + location.pathname };
+      var tagged = false;
+      ATT_KEYS.forEach(function (k) { var v = q.get(k); if (v) { touch[k] = v.slice(0, 150); tagged = true; } });
+      var ref = document.referrer || "";
+      if (ref && ref.indexOf(location.hostname) === -1) { touch.referrer = ref.split("?")[0].slice(0, 200); }
+      var a = readAtt();
+      if (!a) { a = { first: touch, last: touch }; }
+      else if (tagged || touch.referrer) { a.last = touch; }
+      else { return; }
+      localStorage.setItem(ATT_KEY, JSON.stringify(a));
+    } catch (e) {}
+  })();
+
+  function attForLead() {
+    var a = readAtt();
+    if (!a) return { channel: "direct", submit_page: location.pathname };
+    return { first: a.first, last: a.last, channel: channelOf(a.first), last_channel: channelOf(a.last), submit_page: location.pathname };
+  }
+
+  /* GA4 + Meta "lead" — fired ONLY after the lead is really saved.
+     No personal data is sent. */
+  function trackLeadSaved(verified) {
+    var att = attForLead();
+    try {
+      if (window.gtag) gtag("event", "generate_lead", {
+        form_id: getTag(), lead_channel: att.channel, lead_origin: "website_form",
+        phone_verified: verified ? "yes" : "no", site: location.hostname
+      });
+    } catch (e) {}
+    try { if (window.fbq) fbq("track", "Lead", { content_name: getTag() }); } catch (e) {}
+  }
+
   "use strict";
 
   /* ── Mobile nav ─────────────────────────────────────── */
@@ -144,7 +212,8 @@
       tags:      [getTag()],
       source:    "Indexed Annuity Secrets Website",
       notes:     (msg && msg.value.trim()) ? [{ body: msg.value.trim() }] : [],
-      website:   hp ? hp.value : ""
+      website:   hp ? hp.value : "",
+      attribution: attForLead()
     };
   }
 
@@ -168,6 +237,7 @@
     })
     .then(function(res) {
       if (!res.ok) console.warn("[IAS] Lead endpoint returned", res.status);
+      else trackLeadSaved(false);
       showSuccess(form, btn);
     })
     .catch(function(err) {
@@ -362,6 +432,7 @@
       if (res.ok && res.body && res.body.ok) {
         var form = otp.form;
         otp.modal.hidden = true;
+        trackLeadSaved(true);
         showSuccess(form, null);
       } else if (res.body && res.body.error === "code") {
         showOtpErr("That code isn't right or has expired. Please try again.");
